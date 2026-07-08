@@ -3,8 +3,11 @@ import 'dart:developer';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:redux/redux.dart';
 import 'package:flutter_redux/flutter_redux.dart';
+import 'package:redux_test/actions/load_person_image_action.dart';
+import 'package:redux_test/actions/successfully_loaded_person_image_action.dart';
 
 import 'actions/failed_to_fetch_people_action.dart';
 import 'actions/load_people_action.dart';
@@ -41,8 +44,38 @@ Future<Iterable<Person>> getPerson() => HttpClient()
     .then((str) => json.decode(str) as List<dynamic>)
     .then((list) => list.map((e) => Person.fromJson(e)));
 
-PersonState reducer(PersonState oldState, action) {
-  if (action is LoadPeopleAction) {
+PersonState reducer(PersonState oldState, dynamic action) {
+  if (action is SuccessfullyLoadedPersonImageAction) {
+    final person = oldState.fetchedPersons?.firstWhere(
+      (p) => p.id == action.personId,
+    );
+    if (person != null) {
+      return PersonState(
+        isLoading: false,
+        fetchedPersons: oldState.fetchedPersons
+            ?.where((p) => p.id != person.id)
+            .followedBy([person.copyWith(false, action.imageData)]),
+        error: oldState.error,
+      );
+    } else {
+      return oldState;
+    }
+  } else if (action is LoadPersonImageAction) {
+    final person = oldState.fetchedPersons?.firstWhere(
+      (p) => p.id == action.personId,
+    );
+    if (person != null) {
+      return PersonState(
+        isLoading: false,
+        fetchedPersons: oldState.fetchedPersons
+            ?.where((p) => p.id != person.id)
+            .followedBy([person.copyWith(true, null)]),
+        error: oldState.error,
+      );
+    } else {
+      return oldState;
+    }
+  } else if (action is LoadPeopleAction) {
     return const PersonState(
       isLoading: true,
       fetchedPersons: null,
@@ -83,6 +116,32 @@ void loadPeopleMiddleware(
   next(action);
 }
 
+void loadPersonImageMiddleware(
+  Store<PersonState> store,
+  action,
+  NextDispatcher next,
+) {
+  if (action is LoadPersonImageAction) {
+    final person = store.state.fetchedPersons?.firstWhere(
+      (p) => p.id == action.personId,
+    );
+    if (person != null) {
+      final url = person.imageIrl;
+      final bundle = NetworkAssetBundle(Uri.parse(url));
+
+      bundle.load(url).then((bd) => bd.buffer.asUint8List()).then((data) {
+        store.dispatch(
+          SuccessfullyLoadedPersonImageAction(
+            personId: person.id,
+            imageData: data,
+          ),
+        );
+      });
+    }
+  }
+  next(action);
+}
+
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
@@ -98,7 +157,7 @@ class HomePage extends StatelessWidget {
     final store = Store(
       reducer,
       initialState: const PersonState.empty(),
-      middleware: [loadPeopleMiddleware],
+      middleware: [loadPeopleMiddleware, loadPersonImageMiddleware],
     );
 
     return Scaffold(
@@ -127,7 +186,7 @@ class HomePage extends StatelessWidget {
             ),
 
             StoreConnector<PersonState, Iterable<Person>?>(
-              converter: (store) => store.state.fetchedPersons,
+              converter: (store) => store.state.sortedFetchedPersons,
               builder: (context, people) {
                 if (people == null) {
                   return const SizedBox();
@@ -138,11 +197,32 @@ class HomePage extends StatelessWidget {
                     itemBuilder: (context, index) {
                       final person = people.elementAt(index);
 
-                      log(person.toString());
+                      final infoWidget = Text('${person.age} years old');
+
+                      final Widget subtitle = person.imageData == null
+                          ? infoWidget
+                          : Column(
+                              children: [
+                                infoWidget,
+                                Image.memory(person.imageData!),
+                              ],
+                            );
+
+                      final Widget trailing = person.isLoading
+                          ? const CircularProgressIndicator()
+                          : TextButton(
+                              onPressed: () {
+                                store.dispatch(
+                                  LoadPersonImageAction(personId: person.id),
+                                );
+                              },
+                              child: const Text("Load Image"),
+                            );
 
                       return ListTile(
                         title: Text(person.name),
-                        subtitle: Text('${person.age} years old'),
+                        subtitle: subtitle,
+                        trailing: trailing,
                       );
                     },
                   ),
